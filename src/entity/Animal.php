@@ -3,7 +3,7 @@
 abstract class Animal extends Creature implements Ageable, Breedable{
 	
 	public $parent;
-	public $inLove; //do NOT add it into metadata, it doesnt send it to player
+	public $inLove = 0; // Saved with the animal, not sent as entity metadata.
 	public $age;
 	public $loveTimeout;
 	
@@ -14,7 +14,10 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 	
 	public function __construct(Level $level, $eid, $class, $type = 0, $data = []){
 		parent::__construct($level, $eid, $class, $type, $data);
-		$this->setAge($data["Age"] ?? 0);
+		$this->inLove = (int) ($data["InLove"] ?? 0);
+		$age = (int) ($data["Age"] ?? 0);
+		// Older NC saves counted adult age upwards. A breeding cooldown never exceeds 6000.
+		$this->setAge($age > 6000 && !isset($data["InLove"]) ? 0 : $age);
 		if(isset($this->data["IsBaby"]) && $this->data["IsBaby"] && $this->getAge() >= 0){
 			$this->setAge(-24000);
 		}
@@ -53,7 +56,7 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 	public function harm($dmg, $cause = "generic", $force = false){
 		$ret = parent::harm($dmg, $cause, $force);
 		$this->inPanic |= ($ret && is_numeric($cause));
-		$this->inLove = false;
+		$this->resetInLove();
 		return $ret;
 	}
 	
@@ -82,16 +85,14 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 	public function update($now){
 		parent::update($now);
 		
-		if($this->loveTimeout > 0){
+		$age = $this->getAge();
+		if($age < 0){
+			$this->setAge($age + 1);
+			if(!$this->isBaby()) $this->updateMetadata();
+		}else if($age > 0){
+			$this->setAge($age - 1);
+		}else if($this->loveTimeout > 0){
 			--$this->loveTimeout;
-		}
-		
-		$age = $this->getAge() + 1; //100 - fast. debug, 1 - normal
-		if($age >= 0 && $this->isBaby()){
-			$this->setAge($age);
-			$this->updateMetadata();
-		}else{
-			$this->setAge($age);
 		}
 		if($this->isInLove() && !isset($this->level->entitiesInLove[$this->eid])){
 			$this->level->entitiesInLove[$this->eid] = true;
@@ -106,14 +107,16 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 	
 	public function setAge($i){
 		$this->age = $i;
+		$this->loveTimeout = max(0, $i);
+		if($i != 0) $this->resetInLove();
 	}
 	
 	public function spawnChild($mate)
 	{
 		return $this->server->api->entity->add($this->level, $this->class, $this->type, [
-			"x" => $this->x + lcg_value() * mt_rand(-1, 1),
+			"x" => $this->x,
 			"y" => $this->y,
-			"z" => $this->z + lcg_value() * mt_rand(-1, 1),
+			"z" => $this->z,
 			"IsBaby" => true,
 			"Age" => -24000,
 		]);
@@ -129,6 +132,7 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 		$data = parent::createSaveData();
 		$data["IsBaby"] = $this->isBaby();
 		$data["Age"] = $this->getAge();
+		$data["InLove"] = $this->inLove;
 		return $data;
 	}
 	
@@ -139,13 +143,13 @@ abstract class Animal extends Creature implements Ageable, Breedable{
 	public function interactWith(Entity $e, $action){
 		if($e->isPlayer() && $action === InteractPacket::ACTION_HOLD){
 			$slot = $e->player->getHeldItem();
-			if($this->isFood($slot->getID()) && $this->inLove <= 0 && !$this->isBaby() && $this->loveTimeout <= 0){
+			if($this->isFood($slot->getID()) && $this->getAge() == 0 && $this->loveTimeout <= 0){
 				$e->player->consumeSingleItem();
 				$this->inLove = 600;
 				return true;
 			}
 		}
-		parent::interactWith($e, $action);
+		return parent::interactWith($e, $action);
 	}
 	
 	public function counterUpdate(){
